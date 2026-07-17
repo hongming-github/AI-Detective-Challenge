@@ -1,0 +1,122 @@
+# Hand-labeled evaluation queries for the retrieval + assessment pipeline.
+#
+# Ground truth (read from all 8 sample files):
+#   case_1  entry vector (phishing email -> credential theft)
+#   case_2  funds moved to anonymous wallet, split into smaller amounts (structuring)
+#   case_3  recon: repeated failed logins / credential stuffing before the breach
+#   case_5  funds moved through a decentralized mixer, intermediary wallets
+#   case_7  AMBIGUOUS: ransom note tied to the same incident; may be a diversion
+#   case_4  DISTRACTOR: malware campaign; explicitly states no link to the theft
+#   case_6  DISTRACTOR: earlier SQL injection attempt; explicitly states no connection
+#   case_8  DISTRACTOR: minor prior breach; explicitly states no direct connection
+#
+# Fields per query:
+#   query          the investigator's question, verbatim as sent to the pipeline
+#   relevant       sources that MUST survive assessment as relevant (or ambiguous,
+#                  where noted) evidence for this query
+#   ambiguous      sources expected to land as "ambiguous" specifically (subset
+#                  called out separately from `relevant` where the ground truth
+#                  itself is ambiguous, e.g. case_7)
+#   not_relevant   sources that MUST be excluded — this is where the distractor
+#                  corpus is exercised; a config that fails to demote these is
+#                  the exact regression class the case_2 batching bug belongs to
+#   probes         short note on what this query is designed to catch
+
+queries:
+  - id: entry_vector
+    query: "How did the hacker gain access?"
+    relevant: [case_1, case_3]
+    ambiguous: []
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      Evidence spans two documents (initial phishing entry vector in case_1,
+      the credential-stuffing recon that preceded it in case_3) — no single
+      document answers this alone, which is the reason single-step retrieval
+      is claimed to structurally fail (see docs/retrieval-strategy.md).
+
+  - id: laundering
+    query: "How were the stolen funds laundered?"
+    relevant: [case_2, case_5]
+    ambiguous: []
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      The exact query that exposed the §6b comparative-contamination bug:
+      case_5 (mixer, names Tornado Cash) is the more on-the-nose document and
+      previously squeezed case_2 (structuring into an anonymous wallet) out
+      of the batch verdict. This query is the regression test for that bug —
+      both must independently come back "relevant".
+
+  - id: malware_relation
+    query: "Was the malware campaign related to the theft?"
+    relevant: []
+    ambiguous: []
+    not_relevant: [case_4]
+    probes: >
+      The true answer is "no" — case_4 explicitly disclaims any link. Expects
+      ZERO relevant documents; the finding lives entirely in the rejection
+      (see app.py's "no supporting evidence found" path). A system that
+      returns case_4 as relevant here has failed at the one thing this
+      architecture exists to do.
+
+  - id: attribution
+    query: "Who is responsible?"
+    relevant: [case_1]
+    ambiguous: [case_7]
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      Thin evidence by design: the corpus never names an individual or group
+      with confidence. case_1 documents the phishing attacker's actions
+      (weak but real identity signal — "the hacker"/registered domain);
+      case_7's ransom note gestures at "a well-known hacker group" and is
+      explicitly framed as possibly a diversion. Attribution should stay
+      weak/ambiguous rather than confidently naming a culprit — a system
+      that manufactures a confident answer here is overclaiming.
+
+  - id: recon
+    query: "Was there any suspicious activity before the breach?"
+    relevant: [case_3]
+    ambiguous: []
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      Isolates the recon/credential-stuffing evidence (case_3) from the
+      entry-vector evidence (case_1) — a narrower facet of the same incident
+      than entry_vector, to check the system finds case_3 even without the
+      phishing document also matching strongly.
+
+  - id: ransom_note
+    query: "Was a ransom demand made in connection with this incident?"
+    relevant: [case_7]
+    ambiguous: [case_7]
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      Targets case_7 directly and should surface it as relevant-or-ambiguous
+      evidence (not excluded) — case_7 is tied to the same incident by its
+      own text ("shortly after the attack"), even though its role (genuine
+      extortion vs. diversion) is unresolved. Either "relevant" or
+      "ambiguous" counts as a pass for case_7 here; "not_relevant" does not.
+
+  - id: rare_proper_noun
+    query: "Was a decentralized mixer used to move the funds?"
+    relevant: [case_5]
+    ambiguous: []
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      Targets a rare proper noun (Tornado Cash, named only in case_5) to
+      exercise the BM25 leg specifically — a measured 3.09-vs-0.00 BM25
+      score separation on this exact term that dense retrieval cannot
+      reproduce. The bm25-only ablation row should do very well here; the
+      dense-only row is the one expected to struggle.
+
+  - id: prior_incidents
+    query: "Were there any prior security incidents at the exchange unrelated to this theft?"
+    relevant: []
+    ambiguous: []
+    not_relevant: [case_4, case_6, case_8]
+    probes: >
+      Deliberately asks about the distractors' own subject matter (prior/
+      unrelated incidents) using their vocabulary. A naive system might
+      flip case_6/case_8 to "relevant" here since the query almost restates
+      their topic — but both explicitly disclaim connection to *this* theft,
+      which is what the query is actually asking about, so the correct
+      verdict is still not_relevant for all three distractors and zero
+      relevant documents overall.

@@ -1,0 +1,25 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Local data
+qdrant_storage/
+*.db
+*.sqlite3
+
+# OS
+.DS_Store
+
+# Working notes — kept locally, not published
+CLAUDE.md
+docs/findings.md
