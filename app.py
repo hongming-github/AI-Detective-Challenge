@@ -27,6 +27,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from src.config import SAMPLE_DIR, get_openai_api_key
 from src.ingest import build_index, chunk_documents, load_documents
 from src.report import Report, build_report_llm, generate_report
+from src.scope import ScopeAssessment, check_scope
 from src.retrieval import (
     VERDICT_BAND,
     Assessment,
@@ -65,9 +66,19 @@ def get_retriever_and_llms() -> tuple[BaseRetriever, LLM, LLM]:
     return retriever, build_llm(), build_report_llm()
 
 
-def run_query(query: str) -> tuple[RetrievalResult, Report]:
-    """Run the full pipeline for one query."""
+def run_query(query: str) -> tuple[RetrievalResult, Report, ScopeAssessment]:
+    """Run the full pipeline for one query.
+
+    The scope check runs FIRST, before expansion rewrites the wording — that
+    is the last moment the user's original phrasing still exists (see
+    src/scope.py). It never gates or filters: retrieval and assessment run
+    identically regardless of what it concludes, and its only effect is an
+    advisory rendered above the results.
+    """
     retriever, llm, report_llm = get_retriever_and_llms()
+
+    with st.spinner("Checking query..."):
+        scope = check_scope(query, llm)
 
     with st.spinner("Expanding query and retrieving evidence..."):
         result = retrieve_and_assess(query, retriever, llm)
@@ -75,7 +86,7 @@ def run_query(query: str) -> tuple[RetrievalResult, Report]:
     with st.spinner("Generating investigation report..."):
         report = generate_report(query, result.assessments, report_llm)
 
-    return result, report
+    return result, report, scope
 
 
 # ---------------------------------------------------------------------------
@@ -175,8 +186,20 @@ def render_assessment_card(assessment: Assessment) -> None:
     st.divider()
 
 
-def render_results(result: RetrievalResult, report: Report) -> None:
-    """Render sub-queries, evidence, excluded documents, and the report."""
+def render_results(
+    result: RetrievalResult, report: Report, scope: ScopeAssessment | None = None
+) -> None:
+    """Render sub-queries, evidence, excluded documents, and the report.
+
+    The scope advisory renders FIRST and outside any expander. It exists
+    because the results below may answer a subtly different question than the
+    one submitted (see src/scope.py), and a caveat the user has to open a
+    panel to find does not fix that. `scope` is optional so a caller that
+    never ran the check renders exactly as before.
+    """
+    if scope is not None and scope.is_advisory:
+        st.info(f"**How your input was read** — {scope.advisory}")
+
     if result.expansion_failed or result.assessment_failed:
         stages = []
         if result.expansion_failed:
@@ -258,7 +281,7 @@ def main() -> None:
     if submitted and query.strip():
         try:
             # run_query has its own per-stage spinners; don't nest another.
-            result, report = run_query(query.strip())
+            result, report, scope = run_query(query.strip())
         except RuntimeError as e:
             # get_openai_api_key() raises RuntimeError with an actionable message.
             st.session_state.pop("results", None)
@@ -279,7 +302,7 @@ def main() -> None:
                 f"(expected at the configured QDRANT_URL)\n\nDetails: {e}"
             )
             return
-        st.session_state["results"] = (result, report)
+        st.session_state["results"] = (result, report, scope)
 
     stored = st.session_state.get("results")
     if stored is None:

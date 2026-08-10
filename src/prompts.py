@@ -156,6 +156,158 @@ def build_relevance_assessment_prompt(query: str, candidates: list[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Scope check
+# ---------------------------------------------------------------------------
+
+# Runs BEFORE expansion (see src/scope.py). The defect it addresses: a query
+# whose wording overlaps the corpus's domain while meaning something else gets
+# silently reinterpreted as a domain question and answered at high confidence.
+# The system was not wrong to find the reinterpretation plausible — it was
+# wrong not to say it had made one.
+#
+# This prompt deliberately does NOT ask "is this answerable from the corpus?"
+# Answerability is what retrieval and assessment already decide, and asking
+# here would duplicate them while seeing none of the documents. It asks a
+# narrower question the later stages structurally cannot: taken on its own,
+# does this text read as a question seeking information, or as something else
+# (a statement, a fragment, an instruction about the system itself)? A
+# retrieval pipeline cannot answer that, because every stage downstream of it
+# has already assumed the input was a question.
+SCOPE_CHECK_SYSTEM_PROMPT = """\
+You are an input classifier for a research system that answers questions by \
+searching a document collection.
+
+You will be given one line of text submitted by a user. Classify the text \
+itself. You are NOT deciding whether the collection can answer it — you \
+cannot see the collection, and a later stage decides that.
+
+Decide which of these the text is:
+
+- "question": a request for information, phrased as a question or as an \
+  imperative search request ("find X", "who did Y", "explain Z"). This is \
+  the normal case.
+- "statement": a declarative sentence, a description, a label, or a sentence \
+  fragment that asserts something rather than asking for it. Text describing \
+  a process, a system, or an action that already happened is a statement, \
+  not a question, even when its subject matter resembles what the collection \
+  covers.
+- "unintelligible": gibberish, random characters, or text with no discernible \
+  meaning.
+
+Judge the grammatical and rhetorical form of the text, not its topic. A \
+statement whose words overlap the subject matter of the collection is still \
+a statement. This distinction is the entire purpose of this step: a \
+statement submitted where a question was expected will otherwise be silently \
+reinterpreted as the nearest plausible question, and answered as if it had \
+been asked.
+
+Also report whether answering would require reinterpreting the text as a \
+different question than the words literally express.
+
+Respond with a JSON object of the exact shape:
+{"form": "question", "requires_reinterpretation": false, "reading": "..."}
+
+Rules:
+- "form": exactly one of "question", "statement", "unintelligible".
+- "requires_reinterpretation": true if the text must be re-read as a \
+  different question than its words literally express in order to be \
+  answerable. False for a plainly-phrased question.
+- "reading": if requires_reinterpretation is true, state in one sentence the \
+  question the system would have to assume was meant. Otherwise an empty \
+  string.
+- Respond with JSON only. No prose before or after the JSON object.
+"""
+
+SCOPE_CHECK_INPUT_LABEL = "\n\nText submitted by the user:\n"
+
+
+def build_scope_check_prompt(query: str) -> str:
+    """Assemble the scope-check user turn: static label, then the query last."""
+    return f"{SCOPE_CHECK_INPUT_LABEL}{query}"
+
+
+# ---------------------------------------------------------------------------
+# Query refinement (agentic self-correction)
+# ---------------------------------------------------------------------------
+
+# Used only on the self-correction round (see src/agentic.py): a first
+# retrieval+assessment pass returned no evidence, and this prompt asks for a
+# different search formulation given WHY each candidate was rejected. The
+# rejection reasons are the feedback signal that distinguishes this from
+# plain query expansion — expansion writes sub-queries knowing only the
+# question; this writes them knowing what has already been read and ruled
+# out.
+#
+# The instruction to report an unanswerable query is load-bearing, not
+# politeness: a query whose true answer is "no supporting evidence exists"
+# must NOT be reformulated until something matches, because that turns a
+# correct empty result into a false positive. See docs/evaluation.md on the
+# true-negative queries.
+QUERY_REFINEMENT_SYSTEM_PROMPT = """\
+You are a search strategy assistant for an investigation research system.
+
+An initial search ran and every candidate document it retrieved was read and \
+judged NOT to be evidence for the investigator's query. You will be given \
+the original query and the reason each candidate was rejected.
+
+Your job is to decide which of two situations this is:
+
+1. The search itself was the problem — the wording missed documents that \
+   probably exist in the corpus. In this case, propose different search \
+   phrasings: alternative terminology, more specific entities or mechanisms \
+   named in the rejection reasons, or a narrower facet of the original \
+   question.
+2. The corpus genuinely does not contain evidence for this query — the \
+   rejection reasons show the documents were read and are actually about \
+   other matters, or explicitly disclaim any connection to what was asked. \
+   In this case the correct outcome is to STOP, not to search again. A \
+   query whose truthful answer is "there is no supporting evidence" must \
+   not be reworded until something matches; doing so manufactures a false \
+   finding.
+
+Judge honestly. Situation 2 is common and is not a failure.
+
+Respond with a JSON object of the exact shape:
+{"should_retry": true, "queries": ["...", "..."], "rationale": "..."}
+or:
+{"should_retry": false, "queries": [], "rationale": "..."}
+
+Rules:
+- If "should_retry" is true, give between 1 and 3 search queries, each a \
+  short self-contained search phrase, each meaningfully different from the \
+  original wording.
+- Do not invent entity names, facts, or details that appear neither in the \
+  original query nor in the rejection reasons.
+- "rationale": one sentence explaining the decision. This is shown to the \
+  investigator.
+- Respond with JSON only. No prose before or after the JSON object.
+"""
+
+QUERY_REFINEMENT_REJECTIONS_LABEL = "\n\nCandidates already read and rejected:\n"
+QUERY_REFINEMENT_QUERY_LABEL = "\n\nOriginal query:\n"
+
+
+def build_query_refinement_prompt(query: str, rejections: list[tuple[str, str]]) -> str:
+    """Assemble the refinement user turn: rejections first, query last.
+
+    `rejections` is a list of (verdict, reasoning) pairs from the previous
+    round's assessment. Serialized as a deterministic numbered list in input
+    order (no reordering) so the same feedback always produces the same
+    bytes, and the query goes last for the same prefix-stability reason as
+    the other build_* functions in this module.
+    """
+    numbered = "\n".join(
+        f"[{i}] verdict={json.dumps(verdict, sort_keys=True)} "
+        f"reason={json.dumps(reasoning, sort_keys=True)}"
+        for i, (verdict, reasoning) in enumerate(rejections)
+    )
+    return (
+        f"{QUERY_REFINEMENT_REJECTIONS_LABEL}{numbered}"
+        f"{QUERY_REFINEMENT_QUERY_LABEL}{query}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Report generation
 # ---------------------------------------------------------------------------
 

@@ -99,7 +99,14 @@ Measured over 8 hand-labeled queries ([full ablation](docs/evaluation.md)):
 |---|---|---|
 | dense / bm25 / hybrid, no assessment | 1.00 | 0.00 |
 | dense + similarity threshold @ 0.50 | 0.83 | 0.71 |
-| **hybrid + assessment (full system)** | **1.00** | **1.00** |
+| **hybrid + assessment (full system)** | **1.00** (5/5 trials) | **0.97** [0.92–1.00] |
+
+The assessment rows are means over **n=5 trials** with the observed range — the
+LLM stages are non-deterministic, and an earlier single-sample run reported
+1.00 distractor exclusion that five trials do not support
+([docs/variance.md](docs/variance.md)). The residual failure is one query
+(`prior_incidents`) that is unstable in every LLM configuration. The
+retrieval-only rows are deterministic and need no range.
 
 The threshold baseline is a real competitor, not a strawman — it excludes 71% of distractors.
 The full system wins by holding recall at 1.00 where thresholding sacrifices it.
@@ -119,6 +126,14 @@ not related"* are near-identical semantically. **Similarity measures aboutness, 
 | [docs/retrieval-strategy.md](docs/retrieval-strategy.md) | **Why multi-step over single-step**, why hybrid + BM25, why no reranker |
 | [docs/architecture.md](docs/architecture.md) | Diagrams and component design |
 | [docs/evaluation.md](docs/evaluation.md) | Methodology, metrics, full ablation |
+| [docs/scope-check.md](docs/scope-check.md) | The scope check: making silent reinterpretation visible |
+| [docs/agentic-evaluation.md](docs/agentic-evaluation.md) | Agentic self-correction: implemented, measured, **found inert** |
+| [docs/topk-experiment.md](docs/topk-experiment.md) | Does the retry help at `top_k` < corpus size? (no — and why) |
+| [docs/topk-default-decision.md](docs/topk-default-decision.md) | Why `similarity_top_k` stays at 8 |
+| [docs/production-path-correction.md](docs/production-path-correction.md) | The benchmark was not measuring the product |
+| [docs/variance.md](docs/variance.md) | **n=5 variance run** — point estimates replaced with ranges |
+| [docs/prior-incidents-analysis.md](docs/prior-incidents-analysis.md) | The one unstable query, measured at n=20 |
+| [docs/prompt-fix-rejected.md](docs/prompt-fix-rejected.md) | A prompt fix that was A/B tested and **made things worse** |
 
 ---
 
@@ -142,6 +157,46 @@ ordering is correct and costs nothing to get right up front.
 **Built for a larger corpus than the sample.** Ingestion is directory-driven, chunking is real,
 embeddings are batched (one API call for N chunks), and the index persists — a second
 `src.ingest` run skips re-embedding rather than paying for it again.
+
+---
+
+## Resolved: domain-ambiguous queries
+
+Ask something clearly outside the corpus and the system correctly returns nothing:
+
+| Query | Documents returned as evidence |
+|---|---|
+| *"What is the best recipe for banana bread?"* | 0 ✅ |
+| *"How do I reset my wifi router?"* | 0 ✅ |
+| *"asdfghjkl"* | 0 ✅ |
+
+But a query whose **wording overlaps the investigative domain while meaning something else**
+used to be reinterpreted rather than flagged. These two returned **identical** results:
+
+| Query | Evidence |
+|---|---|
+| *"What was the attack strategy?"* | 4 |
+| *"The expanded search strategy that actually ran."* | 4 |
+
+Words like *search*, *strategy*, *ran* are ordinary software vocabulary **and** ordinary
+investigation vocabulary. The model resolved the ambiguity toward the only domain it could see
+and answered the reinterpreted question at high confidence — **without saying it had
+reinterpreted anything.** The defect was the missing signal, not the verdicts.
+
+**Fixed** by a scope check that runs before query expansion ([docs/scope-check.md](docs/scope-check.md)).
+It classifies the *form* of the input — question, statement, or unintelligible — and surfaces an
+advisory above the results:
+
+> **How your input was read** — This input reads as a statement rather than a question. It was
+> searched as though it were asking about its subject matter.
+
+It **warns rather than filters**: retrieval and assessment run identically either way, and both
+queries still return their 4 documents. Rejecting anything needing reinterpretation would trade a
+rare false positive for false *negatives* on legitimately terse questions (*"Who is
+responsible?"*), and for an investigator a missed document is the worse error.
+
+Measured: **0/8 false alarms** on the hand-labeled eval queries, and stable across 5 trials on
+every boundary case.
 
 ---
 
