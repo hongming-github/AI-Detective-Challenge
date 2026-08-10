@@ -74,9 +74,15 @@ from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.llms import LLM
 from llama_index.core.schema import NodeWithScore, TextNode
 
+from src.agentic import retrieve_with_retry
 from src.config import SAMPLE_DIR
 from src.ingest import build_index, chunk_documents, load_documents
-from src.retrieval import assess_relevance, build_llm, build_retriever
+from src.retrieval import (
+    assess_relevance,
+    build_llm,
+    build_retriever,
+    retrieve_and_assess,
+)
 
 EVAL_SET_PATH = Path(__file__).resolve().parent / "eval_set.yaml"
 
@@ -92,6 +98,8 @@ ABLATION_CONFIGS = [
     "dense_threshold_050",
     "dense_threshold_055",
     "hybrid_assess",
+    "production",
+    "agentic_assess",
 ]
 
 # Sweep for the "dense + threshold@t" baseline: fixed cosine-similarity
@@ -152,6 +160,28 @@ class QueryMetrics:
     expected_relevant: set[str]
     expected_distractors: set[str]
     retrieved_distractors: set[str]
+    # Every source the retriever surfaced, before assessment filtered it.
+    # Defaults to None for configs that predate this field, in which case
+    # recall@k is reported as n/a rather than silently computed from a set
+    # that doesn't mean what the metric needs.
+    retrieved: set[str] | None = None
+
+    @property
+    def recall_at_k(self) -> float | None:
+        """Of expected-relevant documents, how many did RETRIEVAL surface?
+
+        The ceiling on what any downstream assessment step can achieve —
+        evidence never retrieved cannot be assessed as relevant. Trivially
+        1.00 whenever similarity_top_k >= corpus size, which is why
+        docs/evaluation.md excludes it at the default k; it becomes a real
+        measurement at k < 8 and is what first quantified query expansion's
+        contribution (see docs/topk-experiment.md).
+        """
+        if self.retrieved is None or not self.expected_relevant:
+            return None
+        return len(self.retrieved & self.expected_relevant) / len(
+            self.expected_relevant
+        )
 
     @property
     def evidence_recall(self) -> float | None:
@@ -178,6 +208,26 @@ class QueryMetrics:
             return None
         hit = self.predicted_relevant & self.expected_relevant
         return len(hit) / len(self.predicted_relevant)
+
+
+@dataclass
+class AgenticTrace:
+    """What the self-correction layer did on one query.
+
+    Separate from QueryMetrics because it measures control flow, not answer
+    quality: whether the extra round fired, and what the refiner decided.
+    On a corpus where the retry may correctly never fire, this trace is the
+    result — the metrics alone cannot distinguish "the mechanism helped" from
+    "the mechanism never ran".
+    """
+
+    query_id: str
+    rounds: int
+    refiner_ran: bool
+    retried: bool
+    rationale: str
+    refined_queries: list[str]
+    n_assessed: int
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +260,7 @@ def run_no_assessment_config(
                 expected_relevant=eq.relevant,
                 expected_distractors=eq.not_relevant,
                 retrieved_distractors=predicted & eq.not_relevant,
+                retrieved=predicted,
             )
         )
     return results
@@ -243,6 +294,7 @@ def run_threshold_config(
                 expected_relevant=eq.relevant,
                 expected_distractors=eq.not_relevant,
                 retrieved_distractors=retrieved_sources & eq.not_relevant,
+                retrieved=retrieved_sources,
             )
         )
     return results
@@ -341,6 +393,106 @@ def print_best_threshold_analysis(
     print("=" * 78)
 
 
+def run_agentic_config(
+    eval_queries: list[EvalQuery], retriever: BaseRetriever, llm: LLM
+) -> tuple[list[QueryMetrics], list[AgenticTrace]]:
+    """The full system PLUS a conditional self-correction round (src/agentic.py).
+
+    Identical to run_hybrid_assessment_config except the pipeline may run one
+    extra retrieve+assess round when round 1 found zero evidence. Returns the
+    per-query trace alongside the metrics because the interesting result here
+    is not the aggregate — it is *which queries triggered a retry at all*, and
+    whether the retry changed their verdicts. An agentic row whose metrics
+    match the non-agentic row exactly, having fired on two queries, is a more
+    informative outcome than a metrics delta with no trace.
+
+    Note this config runs its own expansion (expand=True), unlike the other
+    rows, which call assess_relevance directly on retriever output. That makes
+    it not a pure single-variable ablation against `hybrid_assess` — the trace
+    is what disambiguates the two differences.
+    """
+    results = []
+    traces = []
+    for eq in eval_queries:
+        out = retrieve_with_retry(eq.query, retriever, llm)
+        if out.result.assessment_failed:
+            print(f"  WARNING: assessment call failed for query {eq.id!r}")
+        predicted = {
+            a.node.metadata.get("source", a.node.node_id)
+            for a in out.result.assessments
+            if a.verdict == "relevant"
+        }
+        retrieved_sources = {
+            a.node.metadata.get("source", a.node.node_id)
+            for a in out.result.assessments
+        }
+        results.append(
+            QueryMetrics(
+                query_id=eq.id,
+                predicted_relevant=predicted,
+                expected_relevant=eq.relevant,
+                expected_distractors=eq.not_relevant,
+                retrieved_distractors=retrieved_sources & eq.not_relevant,
+                retrieved=retrieved_sources,
+            )
+        )
+        traces.append(
+            AgenticTrace(
+                query_id=eq.id,
+                rounds=out.rounds,
+                refiner_ran=out.refinement is not None,
+                retried=out.retried,
+                rationale=(out.refinement.rationale if out.refinement else ""),
+                refined_queries=(out.refinement.queries if out.refinement else []),
+                n_assessed=len(out.result.assessments),
+            )
+        )
+    return results, traces
+
+
+def print_agentic_trace(traces: list[AgenticTrace]) -> None:
+    """Where the extra round fired, and what it decided.
+
+    This table, not the ablation row, is the actual deliverable for the
+    agentic config: it answers "did the retry ever fire, and on which
+    queries" — which determines whether the mechanism can possibly have
+    helped or hurt.
+    """
+    print("\n" + "=" * 78)
+    print("AGENTIC SELF-CORRECTION TRACE")
+    print("=" * 78)
+    print(
+        "The extra round fires only when round 1 returns zero 'relevant'\n"
+        "verdicts. The refiner may then decline to retry — that is the\n"
+        "designed behavior on queries whose true answer is 'no evidence'.\n"
+    )
+    header = f"{'query':<20} {'rounds':>7} {'refiner ran':>12} {'retried':>9} {'assessed':>9}"
+    print(header)
+    print("-" * len(header))
+    for t in traces:
+        print(
+            f"{t.query_id:<20} {t.rounds:>7} {str(t.refiner_ran):>12} "
+            f"{str(t.retried):>9} {t.n_assessed:>9}"
+        )
+    print("-" * len(header))
+
+    fired = [t for t in traces if t.refiner_ran]
+    retried = [t for t in traces if t.retried]
+    print(
+        f"\nRefiner invoked on {len(fired)}/{len(traces)} queries; "
+        f"actually retried on {len(retried)}/{len(traces)}."
+    )
+    if fired:
+        print("\nRefiner decisions:")
+        for t in fired:
+            verb = "RETRY" if t.retried else "DECLINE"
+            print(f"  [{verb}] {t.query_id}: {t.rationale}")
+            if t.refined_queries:
+                for q in t.refined_queries:
+                    print(f"           -> {q!r}")
+    print("=" * 78)
+
+
 def run_hybrid_assessment_config(
     eval_queries: list[EvalQuery], retriever: BaseRetriever, llm: LLM
 ) -> list[QueryMetrics]:
@@ -369,6 +521,55 @@ def run_hybrid_assessment_config(
                 expected_relevant=eq.relevant,
                 expected_distractors=eq.not_relevant,
                 retrieved_distractors=retrieved_sources & eq.not_relevant,
+                retrieved=retrieved_sources,
+            )
+        )
+    return results
+
+
+def run_production_config(
+    eval_queries: list[EvalQuery], retriever: BaseRetriever, llm: LLM
+) -> list[QueryMetrics]:
+    """What app.py ACTUALLY runs: retrieve_and_assess, i.e. expansion included.
+
+    Why this row exists, and why `hybrid_assess` was not simply changed to
+    match it: every other config in this table calls the retriever directly
+    on the raw query, so `hybrid_assess` is the correct single-variable
+    comparison against them — it isolates the assessment step. But it is NOT
+    what the product does. app.py calls retrieve_and_assess, which expands
+    the query into sub-queries first.
+
+    At the default top_k the distinction is invisible (every config retrieves
+    all 8 documents either way), which is why it went unnoticed. At k=3 it is
+    stark: this row holds evidence recall at 1.00 where `hybrid_assess`
+    drops to 0.83 (measured, docs/topk-default-decision.md). Reporting only
+    `hybrid_assess` therefore published a regression the product does not
+    have.
+
+    Keeping both rows makes expansion's contribution the delta between them,
+    which is the first direct measurement of that stage in this project.
+    """
+    results = []
+    for eq in eval_queries:
+        res = retrieve_and_assess(eq.query, retriever, llm)
+        if res.assessment_failed:
+            print(f"  WARNING: assessment call failed for query {eq.id!r}")
+        if res.expansion_failed:
+            print(f"  WARNING: query expansion failed for query {eq.id!r}")
+        retrieved_sources = {
+            a.node.metadata.get("source", a.node.node_id) for a in res.assessments
+        }
+        predicted = {
+            a.node.metadata.get("source", a.node.node_id) for a in res.relevant
+        }
+        results.append(
+            QueryMetrics(
+                query_id=eq.id,
+                predicted_relevant=predicted,
+                expected_relevant=eq.relevant,
+                expected_distractors=eq.not_relevant,
+                retrieved_distractors=retrieved_sources & eq.not_relevant,
+                retrieved=retrieved_sources,
             )
         )
     return results
@@ -388,10 +589,14 @@ def _mean(values: list[float]) -> float | None:
 
 def print_per_query_table(config_name: str, metrics: list[QueryMetrics]) -> None:
     print(f"\n--- {config_name}: per-query ---")
-    header = f"{'query':<20} {'evidence recall':>16} {'distractor excl.':>18} {'precision':>10}"
+    header = (
+        f"{'query':<20} {'recall@k':>9} {'evidence recall':>16} "
+        f"{'distractor excl.':>18} {'precision':>10}"
+    )
     print(header)
     print("-" * len(header))
     for m in metrics:
+        rk = "n/a" if m.recall_at_k is None else f"{m.recall_at_k:.2f}"
         er = "n/a" if m.evidence_recall is None else f"{m.evidence_recall:.2f}"
         de = (
             "n/a"
@@ -399,14 +604,16 @@ def print_per_query_table(config_name: str, metrics: list[QueryMetrics]) -> None
             else f"{m.distractor_exclusion_rate:.2f}"
         )
         pr = "n/a" if m.precision is None else f"{m.precision:.2f}"
-        print(f"{m.query_id:<20} {er:>16} {de:>18} {pr:>10}")
+        print(f"{m.query_id:<20} {rk:>9} {er:>16} {de:>18} {pr:>10}")
 
+    agg_rk = _mean([m.recall_at_k for m in metrics])
     agg_er = _mean([m.evidence_recall for m in metrics])
     agg_de = _mean([m.distractor_exclusion_rate for m in metrics])
     agg_pr = _mean([m.precision for m in metrics])
     print("-" * len(header))
     print(
         f"{'AGGREGATE':<20} "
+        f"{'n/a' if agg_rk is None else f'{agg_rk:.2f}':>9} "
         f"{'n/a' if agg_er is None else f'{agg_er:.2f}':>16} "
         f"{'n/a' if agg_de is None else f'{agg_de:.2f}':>18} "
         f"{'n/a' if agg_pr is None else f'{agg_pr:.2f}':>10}"
@@ -427,7 +634,10 @@ def print_ablation_table(all_results: dict[str, list[QueryMetrics]]) -> None:
         "\n'dense + threshold@t' rows below and the best-single-threshold"
         "\nanalysis for the sharper, measured version of that question.\n"
     )
-    header = f"{'config':<28} {'evidence recall':>16} {'distractor exclusion':>22}"
+    header = (
+        f"{'config':<32} {'recall@k':>9} {'evidence recall':>16} "
+        f"{'distractor exclusion':>22}"
+    )
     print(header)
     print("-" * len(header))
     labels = {
@@ -437,15 +647,19 @@ def print_ablation_table(all_results: dict[str, list[QueryMetrics]]) -> None:
         "dense_threshold_045": "dense + threshold@0.45",
         "dense_threshold_050": "dense + threshold@0.50",
         "dense_threshold_055": "dense + threshold@0.55",
-        "hybrid_assess": "hybrid + assessment (full)",
+        "hybrid_assess": "hybrid + assessment (no expand)",
+        "production": "PRODUCTION (+ expansion)",
+        "agentic_assess": "  + agentic self-correction",
     }
     for key in ABLATION_CONFIGS:
         metrics = all_results[key]
+        rk = _mean([m.recall_at_k for m in metrics])
         er = _mean([m.evidence_recall for m in metrics])
         de = _mean([m.distractor_exclusion_rate for m in metrics])
+        rk_s = "n/a" if rk is None else f"{rk:.2f}"
         er_s = "n/a" if er is None else f"{er:.2f}"
         de_s = "n/a" if de is None else f"{de:.2f}"
-        print(f"{labels[key]:<28} {er_s:>16} {de_s:>22}")
+        print(f"{labels[key]:<32} {rk_s:>9} {er_s:>16} {de_s:>22}")
     print("=" * 78)
 
 
@@ -461,7 +675,23 @@ def main() -> None:
         action="store_true",
         help=f"Run only a {len(QUICK_QUERY_IDS)}-query subset instead of the full eval set.",
     )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=None,
+        help=(
+            "Override similarity_top_k for every retriever leg. Defaults to "
+            "build_retriever's own default. Values below the corpus size make "
+            "recall@k a meaningful metric (see docs/topk-experiment.md); at "
+            "k >= corpus size every config retrieves everything and the "
+            "'no assessment' rows are 0.00 distractor exclusion by construction."
+        ),
+    )
     args = parser.parse_args()
+
+    # Only pass similarity_top_k when explicitly overridden, so the default
+    # path stays byte-identical to what build_retriever chooses on its own.
+    top_k_kwargs = {} if args.top_k is None else {"similarity_top_k": args.top_k}
 
     eval_queries = load_eval_set()
     if args.quick:
@@ -469,6 +699,7 @@ def main() -> None:
     print(
         f"Loaded {len(eval_queries)} eval quer{'y' if len(eval_queries) == 1 else 'ies'}"
         f"{' (--quick subset)' if args.quick else ''}"
+        f"{'' if args.top_k is None else f' | top_k={args.top_k}'}"
     )
 
     print(
@@ -479,9 +710,9 @@ def main() -> None:
     index: VectorStoreIndex = build_index(nodes)
 
     # Build each retriever leg once, reused across every query in its config.
-    dense_retriever = build_retriever(index, nodes, mode="dense")
-    bm25_retriever = build_retriever(index, nodes, mode="bm25")
-    hybrid_retriever = build_retriever(index, nodes, mode="hybrid")
+    dense_retriever = build_retriever(index, nodes, mode="dense", **top_k_kwargs)
+    bm25_retriever = build_retriever(index, nodes, mode="bm25", **top_k_kwargs)
+    hybrid_retriever = build_retriever(index, nodes, mode="hybrid", **top_k_kwargs)
     llm = build_llm()
 
     all_results: dict[str, list[QueryMetrics]] = {}
@@ -511,6 +742,16 @@ def main() -> None:
     all_results["hybrid_assess"] = run_hybrid_assessment_config(
         eval_queries, hybrid_retriever, llm
     )
+
+    print("Running: PRODUCTION path (retrieve_and_assess) ... [real LLM calls]")
+    all_results["production"] = run_production_config(
+        eval_queries, hybrid_retriever, llm
+    )
+
+    print("Running: + agentic self-correction ... [real LLM calls]")
+    all_results["agentic_assess"], agentic_traces = run_agentic_config(
+        eval_queries, hybrid_retriever, llm
+    )
     elapsed = time.time() - t0
 
     for key, label in [
@@ -520,11 +761,14 @@ def main() -> None:
         ("dense_threshold_045", "Dense + threshold@0.45, no assessment"),
         ("dense_threshold_050", "Dense + threshold@0.50, no assessment"),
         ("dense_threshold_055", "Dense + threshold@0.55, no assessment"),
-        ("hybrid_assess", "Hybrid + assessment (full system)"),
+        ("hybrid_assess", "Hybrid + assessment (no expansion)"),
+        ("production", "PRODUCTION path (what app.py runs)"),
+        ("agentic_assess", "Hybrid + assessment + agentic self-correction"),
     ]:
         print_per_query_table(label, all_results[key])
 
     print_ablation_table(all_results)
+    print_agentic_trace(agentic_traces)
     print_best_threshold_analysis(eval_queries, dense_retriever)
     print(f"\nTotal wall time: {elapsed:.1f}s")
 

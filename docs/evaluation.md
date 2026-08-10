@@ -139,6 +139,23 @@ distractor? See `print_best_threshold_analysis()` in `eval/run_eval.py`.
 
 ---
 
+> **Correction (Phase 6e).** Every configuration in this document calls
+> `assess_relevance` directly on raw retriever output — **none of them run query
+> expansion**, which `app.py` does. At `top_k=8` the omission is behaviorally
+> invisible (all 8 documents are retrieved either way), so the numbers below are
+> valid measurements of the *assessment step*, but they are **not measurements of
+> the product**. The production path scores **0.92** distractor exclusion at k=8,
+> not 1.00, and at `top_k=3` it scores 1.00 evidence recall where the row below
+> reports 0.83. See [production-path-correction.md](production-path-correction.md).
+>
+> **Correction (Phase 6f).** An n=5 variance run supersedes every single-sample
+> figure below. Measured: **evidence recall 1.00 (5/5 trials, every config)**,
+> but **distractor exclusion 0.97, range [0.92–1.00]** — the 1.00 published below
+> was a lucky sample, not a property. One query (`prior_incidents`) fails in
+> roughly 20–40% of trials in *every* LLM configuration. Precision figures below
+> are over-precise: they range 0.58–0.79 across trials. See
+> [variance.md](variance.md).
+
 ## Real measured results
 
 Run with `uv run python eval/run_eval.py` (full 8-query set) against the
