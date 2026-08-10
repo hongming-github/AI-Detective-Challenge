@@ -1,0 +1,1146 @@
+<title>RAG in Practice: What Similarity Search Cannot Do</title>
+<style>
+:root{
+  --ground:#FBFAF8; --raised:#F2F0EC; --ink:#1A1D21; --ink-soft:#4A5058;
+  --ink-faint:#767D86; --rule:#E0DCD5; --rule-soft:#EBE7E0;
+  --accent:#2F5D8C; --accent-soft:#E7EDF4; --flag:#A63D2F; --flag-soft:#F6EAE7;
+  --code-ink:#22262B;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --ground:#14171A; --raised:#1D2126; --ink:#E8E6E1; --ink-soft:#AEB4BC;
+    --ink-faint:#7E858E; --rule:#2C3238; --rule-soft:#23282E;
+    --accent:#8FB6DC; --accent-soft:#1C2836; --flag:#D98878; --flag-soft:#2E211E;
+    --code-ink:#DCDAD5;
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#14171A; --raised:#1D2126; --ink:#E8E6E1; --ink-soft:#AEB4BC;
+  --ink-faint:#7E858E; --rule:#2C3238; --rule-soft:#23282E;
+  --accent:#8FB6DC; --accent-soft:#1C2836; --flag:#D98878; --flag-soft:#2E211E;
+  --code-ink:#DCDAD5;
+}
+
+*{box-sizing:border-box}
+body{
+  background:var(--ground); color:var(--ink);
+  font:400 17px/1.68 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  margin:0; padding:0 24px 128px;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:70ch;margin:0 auto}
+
+header.masthead{
+  padding:88px 0 40px; margin-bottom:56px;
+  border-bottom:1px solid var(--rule);
+}
+.eyebrow{
+  font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:.14em; text-transform:uppercase; color:var(--accent);
+  margin-bottom:22px;
+}
+h1{
+  font:700 clamp(32px,5.2vw,46px)/1.14 Georgia,"Iowan Old Style",Cambria,serif;
+  letter-spacing:-.015em; text-wrap:balance; margin:0 0 20px;
+}
+.standfirst{
+  font:400 19px/1.55 Georgia,"Iowan Old Style",Cambria,serif;
+  font-style:italic; color:var(--ink-soft); margin:0 0 26px; text-wrap:balance;
+}
+.meta{
+  display:flex; flex-wrap:wrap; gap:8px;
+  font:500 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:.06em; color:var(--ink-faint);
+}
+.meta span{
+  padding:6px 10px; border:1px solid var(--rule); border-radius:3px;
+  background:var(--raised);
+}
+
+article{display:flex; flex-direction:column; gap:22px}
+article > *{margin:0}
+
+h2{
+  font:700 27px/1.25 Georgia,"Iowan Old Style",Cambria,serif;
+  letter-spacing:-.01em; text-wrap:balance;
+  margin-top:34px; padding-top:30px; border-top:1px solid var(--rule);
+}
+h3{
+  font:600 19px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  letter-spacing:-.005em; text-wrap:balance; margin-top:16px; color:var(--ink);
+}
+p{color:var(--ink-soft)}
+strong{color:var(--ink); font-weight:640}
+em{color:var(--ink-soft)}
+a{color:var(--accent); text-decoration:none; border-bottom:1px solid var(--accent-soft)}
+a:hover{border-bottom-color:var(--accent)}
+a:focus-visible{outline:2px solid var(--accent); outline-offset:3px; border-radius:2px}
+
+ul,ol{color:var(--ink-soft); padding-left:22px; display:flex; flex-direction:column; gap:9px}
+li::marker{color:var(--ink-faint)}
+
+hr{border:0; height:1px; background:var(--rule-soft); margin:14px 0}
+
+/* Blockquote rail encodes kind: blue = load-bearing claim, rust = failure finding */
+blockquote{
+  margin:6px 0; padding:18px 22px; border-radius:0 4px 4px 0;
+  border-left:3px solid var(--accent); background:var(--accent-soft);
+}
+blockquote.warn{border-left-color:var(--flag); background:var(--flag-soft)}
+blockquote p{margin:0; color:var(--ink); font-size:17.5px}
+blockquote p + p{margin-top:10px}
+
+code{
+  font:500 14.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--raised); color:var(--code-ink);
+  padding:2px 5px; border-radius:3px; border:1px solid var(--rule-soft);
+}
+pre{
+  background:var(--raised); border:1px solid var(--rule); border-radius:5px;
+  padding:18px 20px; overflow-x:auto;
+}
+pre code{
+  background:none; border:0; padding:0; font-size:13.5px; line-height:1.6;
+  color:var(--code-ink); font-variant-numeric:tabular-nums; white-space:pre;
+}
+
+.scroll{overflow-x:auto; border:1px solid var(--rule); border-radius:5px}
+table{border-collapse:collapse; width:100%; font-size:15px}
+th{
+  text-align:left; padding:11px 14px; background:var(--raised);
+  border-bottom:1px solid var(--rule); color:var(--ink);
+  font:600 12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:.06em; text-transform:uppercase; white-space:nowrap;
+}
+td{
+  padding:11px 14px; border-bottom:1px solid var(--rule-soft);
+  color:var(--ink-soft); vertical-align:top; font-variant-numeric:tabular-nums;
+}
+tr:last-child td{border-bottom:0}
+td strong{color:var(--ink)}
+
+@media (max-width:620px){
+  body{padding:0 18px 88px; font-size:16px}
+  header.masthead{padding-top:56px}
+}
+</style>
+
+<div class="wrap">
+<header class="masthead">
+  <div class="eyebrow">Retrieval &middot; Engineering Notes</div>
+  <h1>RAG in Practice: What Similarity Search Cannot&nbsp;Do</h1>
+  <p class="standfirst">A walk through a production-shaped RAG pipeline, using a corpus deliberately built to break the naive version of it — and what happened when the results were measured properly.</p>
+  <div class="meta">
+    <span>LlamaIndex</span><span>Qdrant</span><span>gpt-4o-mini</span>
+    <span>8 docs &middot; 3 distractors</span><span>8 labeled queries</span>
+    <span>n=20 A/B</span><span>5 claims overturned</span>
+  </div>
+</header>
+<article>
+<h2>The setup</h2>
+<p>Eight case files from a cybercrime investigation. A detective asks a question. The system must
+retrieve the relevant evidence and write a cited report.</p>
+<p>This sounds like a textbook RAG exercise, and the textbook solution is four lines:</p>
+<pre><code class="language-python">index = VectorStoreIndex.from_documents(documents)
+engine = index.as_query_engine(similarity_top_k=3)
+print(engine.query(&quot;Was the malware campaign related to the theft?&quot;))
+</code></pre>
+<p>That solution is wrong here, and the way it is wrong is worth understanding, because it is the
+same way it is wrong on most real corpora. The failure is not "slightly lower recall." It is a
+confident, well-cited, wrong answer.</p>
+<p>Here is the document that breaks it — <code>case_4.txt</code>, in full:</p>
+<blockquote class="key">
+<p>A cybersecurity firm reported an increase in malware infections targeting corporate devices.
+The malware was designed to capture keystrokes and send them to remote servers.</p>
+<p>Investigators found evidence that some of the malware-infected devices belonged to financial
+institutions. <strong>However, there is no direct link between this malware and the stolen
+cryptocurrency funds.</strong></p>
+<p>Experts believe the malware campaign was orchestrated by a well-known hacker group, but its
+primary targets were banking institutions rather than crypto exchanges.</p>
+</blockquote>
+<p>Now ask: <em>"Was the malware campaign related to the theft?"</em></p>
+<p>The true answer is <strong>no</strong>, and this document is where the "no" lives. But an embedding model
+does not read it that way. Measured against a live Qdrant instance with OpenAI
+<code>text-embedding-3-small</code>:</p>
+<pre><code>Query: &quot;Was the malware campaign related to the theft?&quot;
+  case_4  0.6649   ← the distractor, ranked #1 of 8
+  ...
+</code></pre>
+<p><code>case_4</code> is not merely retrieved. It is <strong>the single highest-scoring document across the entire
+8-query evaluation set</strong> — higher than any real evidence document scores on any query. A naive
+pipeline with <code>top_k=3</code> puts it first, hands it to the LLM as context, and the LLM writes a
+report about a malware campaign.</p>
+<p>Why? Because <em>"was the malware campaign related to the theft?"</em> and <em>"there is no direct link
+between this malware and the stolen funds"</em> share nearly all of their vocabulary and differ only
+in <strong>polarity</strong>. Cosine similarity has no representation for negation.</p>
+<blockquote class="key">
+<p><strong>Similarity measures aboutness. It does not measure polarity.</strong></p>
+<p>The document that answers your question "no" is maximally similar to your question —
+<em>because</em> it addresses it.</p>
+</blockquote>
+<p>This is the whole article. Everything below is engineering in response to that one sentence.</p>
+<hr />
+<h2>Part 1 — Ingestion: the details that quietly ruin retrieval</h2>
+<p>Before retrieval can be interesting, ingestion has to not sabotage it. Two things matter more
+than people expect.</p>
+<h3>1.1 Metadata gets embedded unless you stop it</h3>
+<p>LlamaIndex's <code>SimpleDirectoryReader</code> stamps filesystem metadata onto every <code>Document</code>:
+<code>file_path</code>, <code>file_size</code>, <code>file_type</code>, <code>creation_date</code>, <code>last_modified_date</code>, <code>file_name</code>. By
+default, <strong>that metadata is rendered into the text that gets embedded.</strong></p>
+<p>So the vector for <code>case_4.txt</code> is not an embedding of the case file. It is an embedding of:</p>
+<pre><code>file_path: /srv/investigations/corpus/Sample/case_4.txt
+file_size: 612
+file_type: text/plain
+creation_date: 2026-08-01
+...
+A cybersecurity firm reported an increase in malware infections...
+</code></pre>
+<p>Every document in the corpus gets the same ~40 tokens of near-identical prefix. On a corpus
+already suffering from excessive similarity, this <strong>actively pushes embeddings closer together</strong>.
+It is also non-portable: the same corpus at a different path produces different vectors.</p>
+<p>The fix is per-key, and the reasoning differs per key:</p>
+<pre><code class="language-python">filesystem_keys = [
+    &quot;file_path&quot;, &quot;file_size&quot;, &quot;file_type&quot;,
+    &quot;creation_date&quot;, &quot;last_modified_date&quot;, &quot;file_name&quot;,
+]
+
+# `source` — KEEP in both views. Short, stable citation key (&quot;case_1.txt&quot;) the
+#   LLM needs in order to cite; varies per-doc, so it does no embedding harm.
+# `case_id` — EXCLUDE from embedding (constant across a whole ingestion run, so
+#   it adds zero discriminating signal), keep for the LLM for citation
+#   disambiguation in a multi-case context.
+# filesystem keys — EXCLUDE from both. Noise for embedding, noise for reasoning,
+#   non-portable, and they leak local directory structure into generated reports.
+doc.excluded_embed_metadata_keys = list(dict.fromkeys([*filesystem_keys, &quot;case_id&quot;]))
+doc.excluded_llm_metadata_keys = list(filesystem_keys)
+</code></pre>
+<p><em>(from <code>src/ingest.py</code>)</em></p>
+<p>The metadata stays on the node — it is still available for filtering and citation lookup. It
+just stops polluting the two text views that matter.</p>
+<p><strong>The general point:</strong> "what gets embedded" and "what the node stores" are different questions.
+Frameworks blur them by default, and the default is wrong.</p>
+<h3>1.2 Build for the corpus you'll have, not the one you have</h3>
+<p>Eight ~150-word files do not need chunking, batching, or persistence. A corpus of 10K–100K
+documents needs all three, and retrofitting them is a rewrite.</p>
+<pre><code class="language-python">def chunk_documents(docs, chunk_size=512, chunk_overlap=64):
+    &quot;&quot;&quot;Real chunker, not a stub — required at 10K-100K scale even though the
+    ~150-word sample files won't actually split.&quot;&quot;&quot;
+    splitter = SentenceSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    return splitter.get_nodes_from_documents(docs)
+
+
+embed_model = OpenAIEmbedding(
+    model=EMBED_MODEL,
+    api_key=get_openai_api_key(),
+    embed_batch_size=100,   # one API call per 100 chunks, not one per chunk
+)
+
+# Idempotent: a second run must not pay for re-embedding.
+if collection_exists and existing_count &gt; 0 and not force:
+    logger.info(&quot;collection %r already has %d points; skipping re-embedding&quot;, ...)
+    return VectorStoreIndex.from_vector_store(vector_store, embed_model=embed_model)
+</code></pre>
+<p>The idempotency check is the one people skip. At 8 documents, re-embedding costs nothing. At
+100K, an accidental re-ingest in CI is a real bill and a ten-minute stall.</p>
+<p>Note the subtlety on the skip path: it <strong>still needs <code>embed_model</code></strong>, because
+<code>VectorStoreIndex.from_vector_store</code> uses it to embed <em>queries</em> at search time. Skipping
+document embedding does not mean skipping the embedder.</p>
+<hr />
+<h2>Part 2 — Retrieval: why dense-only loses</h2>
+<h3>2.1 The corpus is topically uniform</h3>
+<p>Measured term overlap across the eight files:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Appears in</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>security</td>
+<td>7 of 8 files</td>
+</tr>
+<tr>
+<td>exchange</td>
+<td>7 of 8 files</td>
+</tr>
+<tr>
+<td>hacker</td>
+<td>6 of 8 files</td>
+</tr>
+</tbody>
+</table></div>
+<p>Every document is about the same incident, in the same words. Dense embeddings smear together.
+What actually <em>discriminates</em> between these documents is rare proper nouns — and rare proper
+nouns are exactly where lexical matching beats dense retrieval.</p>
+<p>Measured BM25 scores on the real corpus:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Query</th>
+<th>Top result</th>
+<th>Score</th>
+<th>Everything else</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>"Tornado Cash mixer"</td>
+<td>case_5</td>
+<td><strong>3.09</strong></td>
+<td><strong>0.00</strong></td>
+</tr>
+<tr>
+<td>"SQL injection database"</td>
+<td>case_6</td>
+<td>2.09</td>
+<td>0.81</td>
+</tr>
+<tr>
+<td>"Solana wallet"</td>
+<td>case_2</td>
+<td>1.35</td>
+<td>0.49</td>
+</tr>
+</tbody>
+</table></div>
+<p>A 3.09-vs-0.00 separation. Dense retrieval cannot produce that gap on this corpus — an embedding
+of "Tornado Cash" is close to embeddings of every other crypto-laundering phrase, which is the
+whole point of embeddings and precisely the wrong behavior when the proper noun <em>is</em> the signal.</p>
+<p><strong>This is the general argument for hybrid retrieval,</strong> and it is stronger than "hybrid is
+usually better": dense retrieval generalizes across vocabulary, which is a feature when the user
+paraphrases and a bug when a rare exact token is the discriminating evidence. Real corpora have
+both. So run both.</p>
+<h3>2.2 Fusing them: RRF, and why not score normalization</h3>
+<p>The naive fusion is to normalize both score sets and take a weighted sum. Don't. A BM25 score of
+3.09 and a cosine similarity of 0.6649 are not on comparable scales, are not comparably
+distributed, and the mapping between them shifts per query.</p>
+<p>Reciprocal Rank Fusion sidesteps the problem by discarding magnitudes entirely and using only
+rank:</p>
+<pre><code>RRF(d) = sum over retrievers r of  1 / (k + rank_r(d))        with k = 60
+</code></pre>
+<pre><code class="language-python">def build_retriever(index, nodes, *, similarity_top_k=8, mode=&quot;hybrid&quot;):
+    if mode == &quot;dense&quot;:
+        return index.as_retriever(similarity_top_k=similarity_top_k)
+    if mode == &quot;bm25&quot;:
+        return BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=similarity_top_k)
+
+    dense = index.as_retriever(similarity_top_k=similarity_top_k)
+    bm25 = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=similarity_top_k)
+    return QueryFusionRetriever(
+        retrievers=[dense, bm25],
+        mode=FUSION_MODES.RECIPROCAL_RANK,
+        similarity_top_k=similarity_top_k,
+        num_queries=1,   # we do query expansion ourselves; don't pay for it twice
+        use_async=False,
+    )
+</code></pre>
+<p><em>(from <code>src/retrieval.py</code>)</em></p>
+<p>Two design notes worth stealing:</p>
+<ul>
+<li><strong><code>mode</code> exists for the ablation, not for production.</strong> The evaluation harness needs to measure
+  each leg in isolation. Exposing that as a parameter on the one function that builds retrievers
+  means the fusion recipe is defined in exactly one place, instead of being re-implemented in the
+  eval script and silently drifting.</li>
+<li><strong><code>num_queries=1</code> disables the framework's own internal LLM query expansion.</strong> We do expansion
+  explicitly, one level up. Leaving the default on would issue a second, redundant, invisible LLM
+  call per retrieval. Framework defaults that silently call an LLM are a recurring source of
+  mystery latency and cost.</li>
+</ul>
+<h3>2.3 Query expansion: because the answer isn't in one document</h3>
+<p>Ask <em>"How did the hacker gain access?"</em> The entry vector is in <code>case_1</code>. The credential-stuffing
+reconnaissance that preceded it is in <code>case_3</code>. <strong>No single document answers the question.</strong>
+Single-step retrieval's best possible output is a partial answer that reads like a complete one
+— the worst failure mode for an investigator.</p>
+<p>So an LLM rewrites the question into facets first. Real output for <em>"How were the stolen funds
+laundered?"</em>:</p>
+<pre><code>How were the stolen funds laundered?              ← original, always retained
+Methods of laundering stolen funds
+Key individuals involved in the laundering process
+Timeline of transactions related to the stolen funds
+Locations used for laundering activities
+</code></pre>
+<pre><code class="language-python">def expand_query(query: str, llm: LLM) -&gt; tuple[list[str], bool]:
+    messages = [
+        ChatMessage(role=MessageRole.SYSTEM, content=QUERY_EXPANSION_SYSTEM_PROMPT),
+        ChatMessage(role=MessageRole.USER,   content=build_query_expansion_prompt(query)),
+    ]
+    failed = False
+    try:
+        response = llm.chat(messages)
+        sub_queries = _parse_expansion_response(response.message.content or &quot;&quot;)
+        if not sub_queries:
+            failed = True
+    except Exception:
+        logger.exception(&quot;query expansion failed for %r; falling back to original&quot;, query)
+        sub_queries, failed = [], True
+
+    # The original query is ALWAYS included: expansion failure degrades to
+    # &quot;search for what was asked&quot;, never to &quot;lose the question&quot;.
+    return [query] + [q for q in sub_queries if q and q != query], failed
+</code></pre>
+<p>Then each sub-query hits the retriever, and results are deduplicated by node id, keeping the best
+score seen:</p>
+<pre><code class="language-python">best_by_node_id: dict[str, NodeWithScore] = {}
+for sub_query in sub_queries:
+    for candidate in retriever.retrieve(sub_query):
+        node_id = candidate.node.node_id
+        existing = best_by_node_id.get(node_id)
+        if existing is None or (candidate.score or 0.0) &gt; (existing.score or 0.0):
+            best_by_node_id[node_id] = candidate
+</code></pre>
+<p>A document surfaced by three sub-queries is assessed once, not three times.</p>
+<hr />
+<h2>Part 3 — The step that actually solves the problem</h2>
+<p>Retrieval has now done everything retrieval can do. <code>case_4</code> is still ranked #1 for
+<em>"Was the malware campaign related to the theft?"</em>, because it deserves to be — it is the most
+topically relevant document in the corpus for that question.</p>
+<p>The standard next move is a <strong>similarity threshold</strong>. It is a real competitor and deserves a real
+measurement, not a strawman.</p>
+<h3>3.1 Thresholding, measured honestly</h3>
+<p>Sweep <code>t ∈ {0.45, 0.50, 0.55}</code> over dense cosine scores across all 8 hand-labeled queries:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>config</th>
+<th>evidence recall</th>
+<th>distractor exclusion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>dense only, no assessment</td>
+<td>1.00</td>
+<td>0.00</td>
+</tr>
+<tr>
+<td>bm25 only, no assessment</td>
+<td>1.00</td>
+<td>0.00</td>
+</tr>
+<tr>
+<td>hybrid, no assessment</td>
+<td>1.00</td>
+<td>0.00</td>
+</tr>
+<tr>
+<td>dense + threshold@0.45</td>
+<td>0.83</td>
+<td>0.62</td>
+</tr>
+<tr>
+<td>dense + threshold@0.50</td>
+<td>0.83</td>
+<td><strong>0.71</strong></td>
+</tr>
+<tr>
+<td>dense + threshold@0.55</td>
+<td>0.58</td>
+<td>0.71</td>
+</tr>
+<tr>
+<td><strong>hybrid + assessment (full system)</strong></td>
+<td><strong>1.00</strong></td>
+<td><strong>0.97</strong> [0.92–1.00]</td>
+</tr>
+</tbody>
+</table></div>
+<p>The assessment row is a mean over 5 trials with the observed range; the retrieval-only rows are
+deterministic and need none. That bracket is not decoration — an earlier version of this article
+reported <strong>1.00</strong> there, because the first run of the eval happened to produce 1.00. Five runs do
+not. Part 9 is about what else that discovery took down with it.</p>
+<p><strong>Thresholding excludes 71% of distractors.</strong> That is not nothing. On individual queries it is
+perfect. Here are the real dense scores for <em>"How were the stolen funds laundered?"</em>:</p>
+<pre><code>case_2  0.6453  EVIDENCE
+case_5  0.6439  EVIDENCE
+case_1  0.4332
+case_4  0.4102  DISTRACTOR
+case_6  0.3831  DISTRACTOR
+case_3  0.3393
+case_7  0.3381
+case_8  0.3253  DISTRACTOR
+</code></pre>
+<p>Any cutoff in <code>(0.4102, 0.6439]</code> separates evidence from distractors perfectly. <strong>On this query,
+you do not need an LLM at all.</strong> Claiming "similarity search can't tell these apart" would be
+straightforwardly false.</p>
+<p>So the honest question is not <em>"does a threshold work?"</em> It is: <strong>does one fixed threshold work
+across every query?</strong> Because a threshold is one number, chosen once, at deploy time — you do not
+get to retune it per query, since retuning requires knowing the answer.</p>
+<p>Measured across the whole eval set:</p>
+<pre><code>BEST-SINGLE-THRESHOLD ANALYSIS (dense cosine, whole eval set)
+==============================================================
+Weakest expected-relevant score (must be KEPT, so t &lt;= this):
+  0.1786  case_1.txt  (query: attribution)
+Strongest distractor score (must be REJECTED, so t &gt; this):
+  0.6649  case_4.txt  (query: malware_relation)
+
+NOT FEASIBLE: no single fixed threshold works across the whole eval set.
+  Need t &gt; 0.6649 to reject distractor 'case_4.txt' (query 'malware_relation'),
+  but need t &lt;= 0.1786 to keep evidence 'case_1.txt' (query 'attribution').
+  0.6649 &gt;= 0.1786: the constraints conflict directly.
+</code></pre>
+<p>The constraints conflict by <strong>3.7×</strong>, in the wrong direction. And the conflict is structural, not
+noise: on the one query whose true answer is "no," the distractor outscores every piece of real
+evidence in the entire corpus.</p>
+<blockquote class="key">
+<p><strong>The accurate claim is narrower than the exciting one.</strong> It is not "similarity cannot
+separate distractors from evidence" — it demonstrably can, on 5 of 8 queries at <code>t=0.50</code>. It is
+<strong>"no fixed threshold generalizes across queries, and the query where it fails hardest fails by
+the maximum possible margin."</strong></p>
+</blockquote>
+<p>That narrower claim is the one that justifies the architecture, and it is the one an interviewer
+should push you toward. A candidate who says "we added an LLM reranker because similarity search
+doesn't work" has not measured anything.</p>
+<h3>3.2 The reading step</h3>
+<p>The fix is to make something actually <em>read</em> the document and decide whether it is evidence — not
+whether it is <em>about</em> the right topic.</p>
+<pre><code class="language-python">def assess_relevance(query, candidates, llm) -&gt; tuple[list[Assessment], bool]:
+    &quot;&quot;&quot;ONE batched LLM call for all candidates, never one call per candidate.&quot;&quot;&quot;
+    if not candidates:
+        return [], False
+
+    texts = [c.node.get_content() for c in candidates]
+    messages = [
+        ChatMessage(role=MessageRole.SYSTEM, content=RELEVANCE_ASSESSMENT_SYSTEM_PROMPT),
+        ChatMessage(role=MessageRole.USER,
+                    content=build_relevance_assessment_prompt(query, texts)),
+    ]
+
+    failed = False
+    try:
+        raw_text = (llm.chat(messages).message.content or &quot;&quot;)
+    except Exception:
+        logger.exception(&quot;relevance assessment LLM call failed for query %r&quot;, query)
+        raw_text, failed = &quot;&quot;, True
+
+    parsed = _parse_assessment_response(raw_text, len(candidates))
+    return [
+        Assessment(node=c.node, retrieval_score=c.score or 0.0,
+                   verdict=verdict, reasoning=reasoning, llm_confidence=confidence)
+        for c, (verdict, reasoning, confidence) in zip(candidates, parsed)
+    ], failed
+</code></pre>
+<p>The load-bearing part of the prompt:</p>
+<pre><code class="language-text">Search retrieves documents that are topically similar to the query, but topical
+similarity is not the same as being evidence for the query — some retrieved
+documents will discuss the same subject matter as the query while explicitly
+stating that they are unrelated, unconnected, or irrelevant to it. A document
+like that is NOT evidence for the query, even though it shares vocabulary with
+documents that are.
+
+For each candidate, decide: does this document actually support answering the
+investigator's query, based on what it says — not merely what it is about?
+</code></pre>
+<p>And the real output for the query that defeats every threshold:</p>
+<p>Real output (verbatim, abridged), on the query that defeats every threshold:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Document</th>
+<th>Verdict</th>
+<th>Reasoning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>case_5 (evidence)</td>
+<td><code>relevant</code></td>
+<td>"details how the stolen cryptocurrency was moved through a decentralized mixer..."</td>
+</tr>
+<tr>
+<td>case_4 (distractor)</td>
+<td><code>not_relevant</code></td>
+<td>"<strong>explicitly states there is no direct link</strong> between this malware and the stolen cryptocurrency funds"</td>
+</tr>
+</tbody>
+</table></div>
+<p>Verified stable across repeated runs: <strong>3/3 distractors demoted, 2/2 evidence documents
+retained.</strong></p>
+<p>Retrieval ranked <code>case_4</code> #1. Reading demoted it to the bottom, <strong>and quoted the sentence that
+did it.</strong></p>
+<h3>3.3 The bug this design causes, and the prompt fix</h3>
+<p>Batching every candidate into one call is right for latency. It also introduces a failure mode
+that took a real eval run to catch.</p>
+<p>On <em>"How were the stolen funds laundered?"</em>, ground truth is two documents: <code>case_5</code> (mixer) and
+<code>case_2</code> (structuring funds into an anonymous wallet). <code>case_5</code> is the more on-the-nose document.
+In the batched call, <strong><code>case_5</code> squeezed <code>case_2</code> out</strong> — the model returned <code>case_2</code> as
+ambiguous, because when you show an LLM a list, it starts ranking the list against itself instead
+of judging each item against the query.</p>
+<p>The report was then written on half the available evidence, and looked complete.</p>
+<p>The fix is prompt-level, and it is more forceful than you'd expect to need:</p>
+<pre><code class="language-text">Assess every candidate independently, strictly against the query alone, as if it
+were the only document you had been shown. Never compare one candidate to
+another, and never let one candidate's verdict or reasoning influence another's.
+More than one candidate can be &quot;relevant&quot; at once — each is judged on its own
+merits, not ranked against the rest. A candidate that answers the query less
+directly, less completely, or less precisely than another candidate is NOT on
+that basis &quot;ambiguous&quot; or &quot;not_relevant&quot; — completeness relative to a sibling
+document is not part of this decision.
+</code></pre>
+<p><strong>Generalizable lesson:</strong> batching is a latency optimization that silently changes the task from
+<em>classification</em> to <em>ranking</em>. If you batch, say so in the prompt, and write the regression test.
+<code>laundering</code> in <code>eval/eval_set.yaml</code> exists solely to catch this class of bug.</p>
+<h3>3.4 Parse defensively; degrade visibly</h3>
+<p>Two rules, both learned the hard way.</p>
+<p><strong>Malformed LLM output must degrade per-candidate, never crash the pipeline:</strong></p>
+<pre><code class="language-python">def _parse_assessment_response(text, expected_count) -&gt; list[tuple[str, str, float]]:
+    fallback = (&quot;ambiguous&quot;,
+                &quot;assessment response was missing or malformed for this candidate&quot;, 0.0)
+    results = [fallback] * expected_count
+    ...
+    for item in assessments:
+        try:
+            index = item[&quot;index&quot;]
+            if not isinstance(index, int) or not (0 &lt;= index &lt; expected_count):
+                continue                       # out-of-range index: ignore, don't crash
+            verdict = item.get(&quot;verdict&quot;)
+            if verdict not in VALID_VERDICTS:
+                results[index] = (&quot;ambiguous&quot;,
+                                  f&quot;model returned an unrecognized verdict {verdict!r}&quot;, 0.0)
+                continue
+            confidence = max(0.0, min(1.0, float(item.get(&quot;confidence&quot;, 0.0))))
+            results[index] = (verdict, str(item.get(&quot;reasoning&quot;) or &quot;no reasoning&quot;), confidence)
+        except Exception:
+            logger.warning(&quot;could not parse individual assessment item: %r&quot;, item)
+            continue                           # one bad item must not kill the other seven
+    return results
+</code></pre>
+<p>It is a pure function — no LLM call — so the entire failure surface is unit-testable without a
+network.</p>
+<p><strong>A dead pipeline stage must be visible, not merely survivable.</strong> Every stage returns a <code>failed</code>
+flag alongside its result:</p>
+<pre><code class="language-python">@dataclass
+class RetrievalResult:
+    query: str
+    sub_queries: list[str]
+    assessments: list[Assessment] = field(default_factory=list)
+    expansion_failed: bool = False
+    assessment_failed: bool = False
+</code></pre>
+<p>The distinction matters enormously. If assessment fails and every candidate silently falls back
+to <code>"ambiguous"</code>, the UI shows eight plausibly-hedged verdicts. It looks like a cautious system.
+It is a dead one. <code>assessment_failed=True</code> lets the caller say so.</p>
+<blockquote class="warn">
+<p><strong>A pipeline that looks healthy while a core stage is dead is worse than one that visibly
+fails.</strong></p>
+</blockquote>
+<hr />
+<h2>Part 4 — Confidence scores that mean something</h2>
+<p>Naive approach: <code>confidence = retrieval_score * verdict_weight</code>.</p>
+<p>This breaks immediately, and the arithmetic shows why. RRF scores are <code>1/(60+rank)</code> ≈ <strong>0.016</strong>.
+Multiply by any weight and every candidate lands in <code>[0.003, 0.033]</code>. Every UI confidence bar is
+a flat sliver. The scores are technically ordered and practically meaningless.</p>
+<p>Two fixes:</p>
+<p><strong>1. Normalize within the result set.</strong> RRF scores are only meaningful in relative terms anyway,
+so min-max normalizing within the set loses nothing and recovers the full <code>[0, 1]</code> range:</p>
+<pre><code class="language-python">def __post_init__(self) -&gt; None:
+    if not self.assessments:
+        return
+    scores = [a.retrieval_score for a in self.assessments]
+    lo, hi = min(scores), max(scores)
+    spread = hi - lo
+    for a in self.assessments:
+        # all-tied or single-candidate sets have no spread — fall back to
+        # best-in-set rather than dividing by zero
+        a.retrieval_rank_score = 1.0 if spread == 0 else (a.retrieval_score - lo) / spread
+</code></pre>
+<p><strong>2. Band by verdict, so the verdict is structurally dominant.</strong></p>
+<pre><code class="language-python">VERDICT_BAND = {
+    &quot;relevant&quot;:     (2/3, 1.0),
+    &quot;ambiguous&quot;:    (1/3, 2/3),
+    &quot;not_relevant&quot;: (0.0, 1/3),
+}
+
+@property
+def within_band(self) -&gt; float:
+    return 0.5 * self.llm_confidence + 0.5 * self.retrieval_rank_score
+
+@property
+def final_confidence(self) -&gt; float:
+    low, high = VERDICT_BAND.get(self.verdict, VERDICT_BAND[&quot;not_relevant&quot;])
+    return low + self.within_band * (high - low)
+</code></pre>
+<p>The verdict picks the band; evidence quality picks the position within it.</p>
+<p>This guarantees the product's key property <strong>structurally, not by luck of magnitudes</strong>: a
+distractor that dominated retrieval (<code>retrieval_rank_score = 1.0</code>) but was read and demoted to
+<code>not_relevant</code> is capped at <code>1/3</code>. It can never outrank a <code>relevant</code> document, whose band starts
+at <code>2/3</code>. No tuning of a multiplier can accidentally break that.</p>
+<p>Note also that the demoted document is <strong>not zeroed and not deleted</strong> — it keeps a nonzero,
+sortable score, because the UI shows it. Which brings us to the actual product decision.</p>
+<hr />
+<h2>Part 5 — Show the rejects</h2>
+<p>Most RAG systems throw away what they filter out. This one displays it:</p>
+<pre><code>EVIDENCE
+  (none — no documents survived assessment for this query)
+
+RETRIEVED BUT EXCLUDED
+  case_4.txt   not_relevant
+    &quot;explicitly states there is no direct link between this malware and the
+     stolen cryptocurrency funds&quot;
+</code></pre>
+<p>For <em>"Was the malware campaign related to the theft?"</em> the correct answer is <strong>zero evidence
+documents</strong>, and the entire finding lives in the rejection. A system that returns an empty
+result set here is right but useless. A system that shows you <em>what it rejected and why</em> has
+answered the question: the malware campaign was not related, and here is the document that says
+so.</p>
+<p>This is not debug output. It is the deliverable. In any domain where a human is accountable for
+the conclusion — legal, medical, compliance, investigation — <strong>the audit trail of what was
+considered and discarded is part of the answer.</strong></p>
+<hr />
+<h2>Part 6 — Prompt engineering constraints worth knowing</h2>
+<p>Two constraints shaped every prompt in this system, and both are the kind of thing that gets
+asked about.</p>
+<h3>6.1 Prefix-cache friendliness</h3>
+<p>Prompt caching is a <strong>prefix match</strong>. One byte of drift near the front invalidates everything
+after it. So every prompt is ordered <strong>static → volatile</strong>:</p>
+<ol>
+<li>Static prefix, byte-identical across all requests: system role, output schema, report
+   structure.</li>
+<li>Volatile suffix, per request: retrieved evidence, then the user's query.</li>
+</ol>
+<p>The classic mistake is a report generator whose system prompt opens with
+<code>f"Report generated on {datetime.now()}"</code>. That single line pushes volatile bytes to position
+zero and <strong>destroys the cache on every single request, forever.</strong></p>
+<p>Note where the query goes:</p>
+<pre><code class="language-python">def build_relevance_assessment_prompt(query: str, candidates: list[str]) -&gt; str:
+    &quot;&quot;&quot;Assemble the assessment user turn: candidates first, query LAST.&quot;&quot;&quot;
+    numbered = &quot;\n&quot;.join(
+        f&quot;[{i}] {json.dumps(text, sort_keys=True)}&quot; for i, text in enumerate(candidates)
+    )
+    return (
+        f&quot;{RELEVANCE_ASSESSMENT_CANDIDATES_LABEL}{numbered}&quot;
+        f&quot;\n\n{RELEVANCE_ASSESSMENT_QUERY_LABEL}{query}&quot;
+    )
+</code></pre>
+<p>Candidates before query, because across requests hitting the same candidate set (re-assessment,
+retries), the query is the only part that varies. And <code>sort_keys=True</code> on the serialization, so
+identical data always produces identical bytes.</p>
+<p><strong>One honest caveat, which is itself an interview-worthy point:</strong> at this corpus size the static
+prefix is ~721 tokens, below OpenAI's 1024-token cache minimum. <strong>Caching does not actually
+engage yet.</strong> It engages for free once larger candidate sets push the prefix past the threshold.
+Claiming "we implemented prompt caching" today would be false; the ordering is correct, costs
+nothing to get right up front, and would be expensive to retrofit.</p>
+<h3>6.2 Case-neutrality</h3>
+<p><strong>No prompt contains a single case-specific fact.</strong> No "Tornado Cash," no "$5 million," no
+"phishing." Prompts describe the <em>task shape</em>; all case content arrives as retrieved context at
+runtime.</p>
+<p>Enforced mechanically:</p>
+<pre><code class="language-bash">grep -riE &quot;tornado|solana|phishing|crypto|malware|ransom&quot; src/ app.py   # must return nothing
+</code></pre>
+<p>Two payoffs. First, the system runs unchanged on a completely different investigation — the
+prompts encode "how to assess evidence," not "facts about this theft." Second, it happens to
+guarantee 6.1: <strong>a prompt with no case facts in it is automatically a stable prefix.</strong> The two
+constraints point the same direction.</p>
+<hr />
+<h2>Part 7 — Report generation: two traps</h2>
+<pre><code class="language-python">def generate_report(query, assessments, llm) -&gt; Report:
+    included = [a for a in assessments if a.verdict in (&quot;relevant&quot;, &quot;ambiguous&quot;)]
+    excluded = [a for a in assessments if a.verdict == &quot;not_relevant&quot;]
+
+    if not included:
+        # Do NOT call the LLM over an empty evidence set. There is nothing to
+        # ground a report in, and asking anyway invites invention.
+        return Report(query=query, markdown=NO_EVIDENCE_TEMPLATE, sources_used=[],
+                      sources_excluded=[(_source(a), a.verdict) for a in excluded], ...)
+
+    status_label = {&quot;relevant&quot;: &quot;confirmed&quot;, &quot;ambiguous&quot;: &quot;ambiguous&quot;}
+    evidence = [(_source(a), status_label[a.verdict], a.node.get_content()) for a in included]
+    ...
+</code></pre>
+<p><strong>Trap 1 — never prompt an LLM over an empty evidence set.</strong> "Write a report using only this
+evidence: []" is an invitation to hallucinate. Return a fixed template instead.</p>
+<p><strong>Trap 2 — ambiguous evidence must survive as ambiguous.</strong> It is neither dropped (losing real
+signal) nor promoted (overclaiming). It goes to the LLM tagged <code>status=ambiguous</code>, and the prompt
+requires the label be preserved in the output:</p>
+<pre><code class="language-text">Treat &quot;confirmed&quot; and &quot;ambiguous&quot; evidence differently. Present confirmed
+evidence as established. Ambiguous evidence must be explicitly labeled as
+ambiguous/unconfirmed wherever it is used — never state it as settled fact.
+</code></pre>
+<p>The report structure also mandates a <strong><code>## Gaps</code></strong> section:</p>
+<pre><code class="language-text">## Gaps
+What the query asks about that the evidence does NOT establish: missing
+attribution, missing steps, unconfirmed claims, or facets the evidence simply
+doesn't address. This section must not be empty if any such gap exists — do not
+paper over incomplete evidence.
+</code></pre>
+<p>For <em>"Who is responsible?"</em>, where the corpus never names an individual, this is what makes the
+system say "the evidence does not identify a specific actor" instead of confidently naming a
+suspect.</p>
+<h3>A bug only a real API call finds</h3>
+<pre><code class="language-python">def build_llm() -&gt; LLM:
+    &quot;&quot;&quot;For expansion + assessment: JSON mode on, both prompts demand strict JSON.&quot;&quot;&quot;
+    return OpenAI(model=LLM_MODEL, api_key=get_openai_api_key(),
+                  additional_kwargs={&quot;response_format&quot;: {&quot;type&quot;: &quot;json_object&quot;}})
+
+
+def build_report_llm() -&gt; LLM:
+    &quot;&quot;&quot;Deliberately a SEPARATE instance. The report prompt wants Markdown, not JSON —
+    reusing the JSON-mode instance produces a live 400 from the real API:
+    &quot;'messages' must contain the word 'json' ... to use response_format of type
+    'json_object'&quot;. Caught only by running against the real API.&quot;&quot;&quot;
+    return OpenAI(model=LLM_MODEL, api_key=get_openai_api_key())
+</code></pre>
+<p>There was a second one in the same family. Query expansion was originally written as
+<code>llm.complete(prompt, system_prompt=...)</code>. That is not a real OpenAI parameter — LlamaIndex
+forwards it straight through to the SDK, which rejects it with
+<code>got an unexpected keyword argument 'system_prompt'</code>. <strong>Query expansion was silently dead on
+every call</strong> until a real-API run surfaced it. The fix is explicit <code>ChatMessage</code> roles:</p>
+<pre><code class="language-python">messages = [
+    ChatMessage(role=MessageRole.SYSTEM, content=QUERY_EXPANSION_SYSTEM_PROMPT),
+    ChatMessage(role=MessageRole.USER,   content=build_query_expansion_prompt(query)),
+]
+</code></pre>
+<blockquote class="warn">
+<p><strong>Mocked tests cannot find this class of bug.</strong> Both failures are in the shape of the request
+the provider accepts, and a mock accepts anything. Every code path that calls a real API needs
+at least one real run before you claim it works.</p>
+</blockquote>
+<p>Note also <em>why</em> the system prompt is passed per-call rather than via the LLM constructor's
+<code>system_prompt</code> kwarg: this LLM instance is shared between expansion and assessment, which have
+completely different system prompts. Baking one in would leak it into the other.</p>
+<hr />
+<h2>Part 8 — Evaluation, and letting it prove you wrong</h2>
+<p>Ground truth for all 8 documents was hand-labeled <em>before</em> running anything:</p>
+<pre><code class="language-yaml">- id: malware_relation
+  query: &quot;Was the malware campaign related to the theft?&quot;
+  relevant: []
+  ambiguous: []
+  not_relevant: [case_4]
+  probes: &gt;
+    The true answer is &quot;no&quot; — case_4 explicitly disclaims any link. Expects ZERO
+    relevant documents; the finding lives entirely in the rejection. A system
+    that returns case_4 as relevant here has failed at the one thing this
+    architecture exists to do.
+</code></pre>
+<h3>Choosing metrics that measure something</h3>
+<p><strong>recall@8 is deliberately excluded.</strong> With an 8-document corpus and <code>similarity_top_k=8</code>, every
+configuration returns all 8 documents for every query. recall@8 is trivially 1.00 regardless of
+whether the retriever is any good. Reporting it would be reporting a number that measures
+nothing.</p>
+<p>The three metrics that do measure something:</p>
+<ul>
+<li><strong>Distractor exclusion rate</strong> — of the distractors retrieved, what fraction were kept out of
+  the predicted-relevant set. <em>This is the metric for this corpus.</em></li>
+<li><strong>Evidence recall</strong> — of expected-relevant documents, what fraction survived. This is the
+  regression test for the batching bug in §3.3.</li>
+<li><strong>Precision</strong> — of documents predicted relevant, what fraction were expected-relevant.</li>
+</ul>
+<p>Queries with no expected-relevant documents report recall and precision as <code>n/a</code>, not a
+misleading <code>0/0</code>.</p>
+<p>The same discipline applies to baselines. The <code>no assessment</code> rows score 0.00 distractor
+exclusion <strong>by construction</strong> — <code>top_k = corpus size</code>, so "predicted relevant" is "all 8
+documents," always. That is a tautology, not a finding, and it would be true of a random
+retriever. Those rows are kept because they are the correct baseline for <em>evidence recall</em>, but
+their exclusion column is explicitly not cited as evidence for anything. The real baseline is the
+threshold sweep in §3.1.</p>
+<h3>Where the system loses</h3>
+<p>Full-system precision is not 1.00. On <em>"Who is responsible?"</em>:</p>
+<pre><code>case_1.txt   relevant      &quot;describes how the hacker executed a phishing attack...&quot;
+case_2.txt   relevant      &quot;explains how the stolen funds were moved...&quot;
+case_3.txt   relevant      &quot;discusses failed login attempts and credential-stuffing...&quot;
+case_5.txt   relevant      &quot;details how the stolen cryptocurrency was moved through...&quot;
+case_4.txt   not_relevant  (correctly excluded)
+case_6.txt   not_relevant  (correctly excluded)
+case_7.txt   not_relevant  &quot;does not provide information about who is responsible&quot;
+case_8.txt   not_relevant  (correctly excluded)
+</code></pre>
+<p>The model marked four documents relevant; the label expected one. All three true distractors were
+still correctly excluded — this is not a distractor leak. It is the model taking a broader reading
+of "responsible" than the label did, treating "describes what the attacker did" as partially
+answering "who is responsible."</p>
+<p><strong>The ground truth was not revised to match.</strong> The label reflects a reading of the corpus made
+before the eval ran; changing it afterward to improve a number is how evals stop measuring
+anything. The discrepancy is reported as-is.</p>
+<h3>The eval falsified the design narrative</h3>
+<p>The original <code>docs/retrieval-strategy.md</code> asserted: <em>"no similarity threshold separates these."</em></p>
+<p>The threshold sweep disproved it. Thresholding works on <strong>5 of 8 queries</strong> at <code>t=0.50</code>. The
+document was corrected to the narrower, measured claim: no <em>fixed</em> threshold works <em>across</em>
+queries, because the constraints conflict by 3.7×.</p>
+<blockquote class="warn">
+<p><strong>An evaluation that can only agree with you isn't measuring anything.</strong></p>
+</blockquote>
+<hr />
+<h2>Part 9 — What measurement did to the rest of this article</h2>
+<p>Everything above was written after the system was built and evaluated once. Then it was
+evaluated properly. <strong>Five of this article's claims did not survive</strong>, and the pattern in how
+they failed is more useful than any of the individual corrections.</p>
+<h3>9.1 The headline 1.00 was a lucky sample</h3>
+<p>The published result was <code>1.00 evidence recall, 1.00 distractor exclusion</code>. Five identical runs:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>config</th>
+<th>evidence recall</th>
+<th>distractor exclusion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>hybrid + assessment</td>
+<td>1.00 (5/5)</td>
+<td>0.97 [0.92–1.00]</td>
+</tr>
+<tr>
+<td>production path</td>
+<td>1.00 (5/5)</td>
+<td>0.98 [0.92–1.00]</td>
+</tr>
+<tr>
+<td>+ agentic retry</td>
+<td>1.00 (5/5)</td>
+<td>0.97 [0.92–1.00]</td>
+</tr>
+</tbody>
+</table></div>
+<p>Evidence recall survived — 1.00 in all 15 runs, and it is now the best-supported number here.
+Distractor exclusion did not. <strong>A 1.00 was always attainable on a lucky run; it was never a
+property.</strong></p>
+<p>Every LLM-dependent figure in a RAG eval is a sample from a distribution. Reporting one to two
+decimal places without a range is reporting the sample as though it were the parameter.</p>
+<h3>9.2 The benchmark was not measuring the product</h3>
+<p>Worse than a noisy number: the eval harness called <code>assess_relevance</code> directly on raw retriever
+output. <code>app.py</code> calls <code>retrieve_and_assess</code>, which <strong>expands the query into sub-queries first.</strong></p>
+<p>The benchmark never ran query expansion — an entire pipeline stage.</p>
+<p>It went unnoticed through five phases because at <code>top_k=8</code> on an 8-document corpus both paths
+retrieve everything, so they converge. Change <code>top_k</code> to 3 and they diverge immediately:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>config</th>
+<th>recall@k</th>
+<th>evidence recall</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hybrid + assessment</code> (published)</td>
+<td><strong>0.83</strong></td>
+<td><strong>0.83</strong></td>
+</tr>
+<tr>
+<td>production path (+ expansion)</td>
+<td><strong>1.00</strong></td>
+<td><strong>1.00</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>The published row reported a recall regression the product does not have. And the fix produced
+the first direct measurement of what query expansion contributes: <strong>recall@k 0.83 → 1.00,
+precision 0.64 → 0.82.</strong> That stage had never been measured, because at <code>top_k = corpus size</code>
+recall is trivially 1.00 for everything — the same property that (correctly) got recall@8
+excluded from the metrics also hid expansion's entire contribution.</p>
+<blockquote class="warn">
+<p><strong>A benchmark that skips a production stage stops being a benchmark the moment the config
+changes.</strong> Check that your eval calls the same entry point your application does.</p>
+</blockquote>
+<h3>9.3 n=5 is not enough to compare two configurations</h3>
+<p>Three separate conclusions in this project came from small-sample comparisons, and larger
+samples erased all three. The last one is the clearest: one query, <code>prior_incidents</code>, measured at
+n=20 on both retrieval paths.</p>
+<pre><code>production:  5/20 = 25%   95% CI [11%, 47%]
+no-expand:   7/20 = 35%   95% CI [18%, 57%]
+Fisher exact two-sided: p = 0.73
+</code></pre>
+<p>Not distinguishable. Separating a genuine 25%-vs-35% difference at 80% power needs <strong>~329 trials
+per arm</strong> — 16× what was run, 65× what the original claim rested on.</p>
+<p>Then, measuring the <em>same</em> query and <em>same</em> path again later: <strong>11/20 (55%)</strong>, against the
+earlier 5/20 (25%). Both are legitimate n=20 samples whose confidence intervals overlap.</p>
+<blockquote class="key">
+<p><strong>Detecting that failures happen is cheap. Comparing two failure rates is expensive.</strong> These
+are different experiments with budgets that differ by an order of magnitude, and conflating
+them is the single most repeated mistake in this project.</p>
+</blockquote>
+<h3>9.4 The obvious prompt fix made things strictly worse</h3>
+<p>One query accounts for all remaining instability. It asks <em>"Were there any prior security
+incidents at the exchange </em><em>unrelated to this theft</em><em>?"</em> — a true-negative query where the
+correct answer is zero documents.</p>
+<p>The assessor accepts the distractors 25–55% of the time, and its reasoning is not unreasonable:</p>
+<blockquote class="key">
+<p><em>"This document describes a minor security breach two weeks before the hack, indicating
+another prior incident unrelated to the theft."</em></p>
+</blockquote>
+<p>The document says <em>"here is a prior incident unrelated to the theft."</em> The query asks for prior
+incidents unrelated to the theft. <strong>Under the prompt's own definition — "contains information
+that directly helps answer the query" — that is a direct answer.</strong> The label says otherwise
+because the query is scoped to an investigation, and a document disclaiming connection is not
+evidence <em>for</em> the case. The prompt never said that.</p>
+<p>So: tighten the prompt. Add a paragraph saying a document disclaiming connection is not evidence
+<em>even when the query is phrased in terms of what lies outside the case.</em> A/B tested, n=20 per
+arm, 320 query-runs:</p>
+<pre><code>query                 before    after   delta      p
+entry_vector           0/20     0/20     +0%   1.000
+...  (six queries unchanged) ...
+prior_incidents       11/20    20/20    +45%   0.001   &lt;-- WORSE
+</code></pre>
+<p><strong>The target query went from failing half the time to failing every time.</strong> The other seven were
+untouched, so the edit was precisely targeted — it just pointed the wrong way.</p>
+<p>The reasoning after the change shows exactly what happened:</p>
+<blockquote class="key">
+<p><code>case_6</code> <strong>relevant</strong> — <em>"…</em><em>which is stated to be unrelated to the current investigation</em><em>."</em></p>
+</blockquote>
+<p>The model now cites the disclaimer <strong>as its justification for relevance.</strong> The added paragraph
+had to say <em>"unrelated to"</em>, <em>"no connection"</em>, <em>"outside that matter"</em> in order to explain what
+to exclude — and on a query that itself asks about unrelated matters, that vocabulary made the
+disclaiming sentence the most salient feature of every candidate, without reliably conveying
+which direction the exclusion runs.</p>
+<blockquote class="warn">
+<p><strong>Naming the trap in the prompt made it easier to fall into.</strong> A negative instruction shares
+its vocabulary with the positive case it must exclude; raising the salience of that vocabulary
+can invert the intended effect. Prompt edits that add discriminating language must be A/B
+tested, not reasoned about.</p>
+</blockquote>
+<p>Reverted. The system keeps a known 25–55% failure rate on one query, because the alternative
+makes it 100%.</p>
+<h3>9.5 The A/B harness needs a guard rail that ignores p-values</h3>
+<p>One design detail worth stealing. The acceptance rule was <strong>not</strong> "no significant regression."
+It was <strong>"no regression at all on any previously-clean query, regardless of p-value."</strong></p>
+<p>Why: at n=20, a real 0% → 15% regression usually does not reach significance. Verified —
+<code>0/20 vs 3/20</code> gives <strong>p = 0.231</strong>. A naive significance test waves a genuine regression through
+as "no change."</p>
+<p>Significance is the right bar for <em>claiming an improvement</em>. It is the wrong bar for <em>clearing a
+regression</em>, because the null hypothesis is doing the opposite of the work you want.</p>
+<h3>9.6 What survived</h3>
+<p>The corrections are narrowing, not demolishing:</p>
+<ul>
+<li><strong>Evidence recall 1.00</strong> — 15/15 runs, every configuration.</li>
+<li><strong><code>malware_relation</code> distractor exclusion 1.00</strong> — every trial, every configuration. The query
+  the corpus was built around, and the one that defeats every threshold, never fails.</li>
+<li><strong>Assessment still dominates thresholding</strong> — 0.97 vs 0.00–0.71. The gap is an order of
+  magnitude larger than the variance, so the core architectural argument is untouched.</li>
+<li><strong>The 3.7× threshold conflict</strong> — deterministic, reproducible exactly, unaffected by any of
+  this.</li>
+</ul>
+<p>Every correction moved a number slightly <em>down</em> and its specification considerably <em>up</em>. That is
+what measurement does to a design narrative when you let it.</p>
+<h3>9.7 A postscript on agentic RAG</h3>
+<p>While measuring, the obvious next feature was built: a self-correcting retrieval round that
+re-searches when a query returns no evidence, using the LLM's own rejection reasons as feedback.</p>
+<p>It was measured at three retrieval depths (<code>top_k</code> 8, 3, 1) and found <strong>inert at all of them —
+for three different reasons.</strong> At k=8 round 1 already sees every document. At k=3 expansion
+already restores recall to 1.00, so no round comes back empty. At k=1, where recall is genuinely
+broken, the trigger condition (<code>zero relevant verdicts</code>) never fires, because a query that finds
+one of its two evidence documents is not empty. <strong>The trigger is negatively correlated with the
+cases it should serve</strong> — it activates almost exclusively on true-negative queries, where
+retrying is exactly wrong.</p>
+<p>It is not wired into the product.</p>
+<p>The same technique <em>was</em> adopted elsewhere, though — one LLM call before expansion that
+classifies whether the input is a question or a statement, fixing a real defect where a query
+whose wording overlapped the domain got silently reinterpreted and answered at high confidence.
+Measured: <strong>0/8 false alarms</strong> on the labeled queries, stable across 5 trials.</p>
+<blockquote class="key">
+<p>Same technique, opposite decisions. The retry was rejected because three measurements said it
+did nothing; the scope check was adopted because a reproducible defect said it was needed.
+<strong>The deciding input was evidence, not whether the technique was fashionable.</strong></p>
+</blockquote>
+<hr />
+<h2>Summary: the decisions, and the reason for each</h2>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Decision</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Exclude filesystem metadata from embeddings</td>
+<td>Identical noise across all docs pushes vectors together; non-portable</td>
+</tr>
+<tr>
+<td>Hybrid dense + BM25</td>
+<td>Discriminating terms are rare proper nouns (3.09 vs 0.00 BM25 separation)</td>
+</tr>
+<tr>
+<td>RRF over score normalization</td>
+<td>Scores from different retrievers aren't comparable; ranks are</td>
+</tr>
+<tr>
+<td>Multi-query expansion</td>
+<td>Evidence spans documents; one query structurally can't reach it all</td>
+</tr>
+<tr>
+<td><strong>LLM relevance assessment</strong></td>
+<td><strong>No fixed threshold generalizes across queries — reading does</strong></td>
+</tr>
+<tr>
+<td>One batched assessment call</td>
+<td>Latency — but requires an explicit anti-ranking instruction</td>
+</tr>
+<tr>
+<td>Confidence banded by verdict</td>
+<td>Guarantees demoted docs sort below relevant ones structurally</td>
+</tr>
+<tr>
+<td>Show excluded documents</td>
+<td>For a "no" answer, the rejection <em>is</em> the finding</td>
+</tr>
+<tr>
+<td>Case-neutral static prompts</td>
+<td>Portability across cases; free prefix-cache stability</td>
+</tr>
+<tr>
+<td>Separate LLM instance for reports</td>
+<td>JSON mode is per-prompt-shape, not per-application</td>
+</tr>
+<tr>
+<td>Real-API verification</td>
+<td>Two live bugs were invisible to mocked tests</td>
+</tr>
+<tr>
+<td>Report ranges, not point estimates</td>
+<td>The published 1.00 was one sample of a 0.92–1.00 distribution</td>
+</tr>
+<tr>
+<td>Eval calls the product's entry point</td>
+<td>The benchmark had been skipping query expansion entirely</td>
+</tr>
+<tr>
+<td>Regression bar ignores p-values</td>
+<td>At n=20, a real 0%→15% regression scores p=0.23</td>
+</tr>
+<tr>
+<td>Agentic retry built, measured, <strong>not shipped</strong></td>
+<td>Inert at three retrieval depths, for three different reasons</td>
+</tr>
+<tr>
+<td>Prompt fix A/B tested, <strong>reverted</strong></td>
+<td>Made the target query fail 20/20 instead of 11/20</td>
+</tr>
+</tbody>
+</table></div>
+<p>If there is one thing to carry out of the architecture: <strong>retrieval proposes, reading disposes.</strong>
+Similarity search is a proposal mechanism. It measures aboutness, and aboutness is not evidence.
+Any corpus where a document can be maximally on-topic while being explicitly irrelevant — which
+is most real corpora containing negations, disclaimers, exclusions, or superseded records — needs
+a step that reads the text and decides.</p>
+<p>And one thing to carry out of the process. Every number in the first eight parts of this article
+was true when written and produced by a real run against a real API. Five of them were still
+wrong, because a single run of a non-deterministic system is a sample, not a measurement — and
+because a benchmark can silently diverge from the thing it claims to benchmark.</p>
+<blockquote class="warn">
+<p><strong>The system was easier to build than to measure honestly, and the measurement is what found
+every real defect.</strong></p>
+</blockquote>
+<hr />
+<h2>Reproducing this</h2>
+<pre><code class="language-bash">uv sync
+cp .env.example .env                        # add OPENAI_API_KEY
+docker run -d --name qdrant -p 6333:6333 \
+  -v &quot;$(pwd)/qdrant_storage:/qdrant/storage&quot; qdrant/qdrant
+
+uv run python -m src.ingest                 # embed the corpus
+uv run streamlit run app.py                 # the UI
+
+uv run pytest tests/ -v                     # 102 tests, no API key or Qdrant needed
+uv run python eval/run_eval.py              # full ablation against the real API
+uv run python eval/run_variance.py          # n=5 variance over the LLM configs
+uv run python eval/run_all_queries_stability.py --trials 20 --out before.json
+uv run python eval/compare_stability.py before.json after.json   # A/B a prompt change
+</code></pre>
+<p><strong>Stack:</strong> LlamaIndex · Qdrant · OpenAI (<code>gpt-4o-mini</code> + <code>text-embedding-3-small</code>) · Streamlit</p>
+<p>Every number in this article comes from a real run against a live Qdrant instance and the
+OpenAI API — the ablation table, the threshold analysis, and the per-query scores are the
+unedited output of <code>eval/run_eval.py</code>.</p>
+</article>
+</div>
